@@ -942,7 +942,10 @@ test("htmlToMarkdown keeps direct-child nested lists from Thunderbird compose HT
     "- Top 1\n- Top 2\n  - Mid A\n    - Deep 1\n    - Deep 2\n  - Mid B",
   );
 
-  // Leading direct-child nested list with no preceding <li> is also kept.
+  // Leading direct-child nested list with no preceding <li> is not double-wrapped.
   const leading = htmlToMarkdown("<ul><ul><li>Only</li></ul><li>After</li></ul>");
-  assert.equal(leading, "- - Only\n- After");
+  assert.equal(leading, "- Only\n\n- After");
+
+  const wrapperOnly = htmlToMarkdown("<ul><ul><li>A</li><li>B</li></ul></ul>");
+  assert.equal(wrapperOnly, "- A\n- B");
 });

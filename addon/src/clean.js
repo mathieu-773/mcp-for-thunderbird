@@ -1223,6 +1223,7 @@ function combineMd(node, tag, kids, frames) {
     case "ul":
     case "ol": {
       const items = [];
+      const leading = [];
       let n = 0;
       for (const child of node.childNodes) {
         const ct = child.nodeType === 1 ? String(child.localName || "").toLowerCase() : "";
@@ -1233,12 +1234,17 @@ function combineMd(node, tag, kids, frames) {
           // <ul>/<ol> instead of inside the preceding <li>.
           const nested = kids[n].trim();
           if (items.length > 0) items[items.length - 1] = `${items[items.length - 1].trimEnd()}\n${nested}`;
-          else items.push(nested);
+          else leading.push(nested);
         }
         n++;
       }
       const start = tag === "ol" ? parseInt(node.getAttribute("start"), 10) || 1 : 1;
-      return mdList(items.length > 0 ? items : [inner], tag === "ol", start);
+      const list = items.length > 0 ? mdList(items, tag === "ol", start) : "";
+      if (leading.length > 0) {
+        const pre = `\n\n${leading.join("\n\n")}\n\n`;
+        return list ? `${pre}${list}` : pre;
+      }
+      return list || mdList([inner], tag === "ol", start);
     }
     case "li":
       return inner;
