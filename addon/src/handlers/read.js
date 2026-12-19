@@ -52,12 +52,12 @@
 // reads the headers only, else from the head of getRaw (140 ESR). The
 // thread is cut at fixed limits, and truncated says when one was reached.
 
-import { HANDLERS, withSave } from "../rpc.js";
+import { HANDLERS, withSave, withResource } from "../rpc.js";
 import { encodeId, resolveId, endList } from "../ids.js";
 import { isExcluded, enabledAccountIds, assertFolderAllowed } from "../policy.js";
 import { fail } from "../errors.js";
 import { buildThreadIds, normalizeSubject, stripAngleBrackets, createLimiter } from "../thread-utils.js";
-import { htmlToText, stripInvisible, wrapUntrusted, authResults, cleanLine } from "../clean.js";
+import { htmlToText, htmlToMarkdown, sanitizeHtml, stripInvisible, wrapUntrusted, authResults, cleanLine } from "../clean.js";
 
 // SEARCH.budgetMs is the time budget of one mail_search or mail_thread
 // call. Exported so tests can shorten it.
@@ -805,8 +805,13 @@ async function mailThread(args, ctx) {
 
 // ---- mail_read ----
 
-export const DEFAULT_MAX_CHARS = 8000;
-export const MAX_CHARS = 50_000;
+export const DEFAULT_MAX_CHARS = 20_000;
+export const MAX_CHARS = 200_000;
+// The body formats mail_read can return. Markdown is the default: it keeps
+// a formatted message's structure (headings, lists, tables, links) with
+// the same hidden-text removal as plain text. HTML is the sanitised
+// original markup and needs the user's htmlAccess setting.
+export const BODY_FORMATS = ["markdown", "text", "html"];
 // A body part is read up to this many characters; HTML is parsed only up
 // to it (Review Focus 4).
 const BODY_CAP = 2 * 1024 * 1024;
@@ -852,6 +857,8 @@ export function bodyParts(root) {
   return out;
 }
 
+const escapeHtml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
 // shownBody works out the text a reader sees in a message, part by part:
 // within a multipart/alternative the HTML alternative (through
 // htmlToText) replaces its plain sibling, unless the HTML is blank; every
@@ -862,9 +869,9 @@ export function bodyParts(root) {
 // some alternative group the plain part holds words the HTML does not
 // show (plainDiffers). Iterative, so a deeply nested message cannot
 // overflow the stack.
-const NONE = { text: "", html: false, over: false, differs: false };
+const NONE = { text: "", seen: "", html: false, over: false, differs: false };
 
-export function shownBody(root) {
+export function shownBody(root, format = "text") {
   const room = { plain: BODY_CAP, html: BODY_CAP };
   const take = (key, body) => {
     const n = Math.max(0, room[key]);
@@ -876,13 +883,19 @@ export function shownBody(root) {
     if (typeof p.body !== "string") return NONE;
     if (ct === "text/plain") {
       const { s, over } = take("plain", p.body);
-      return { text: s, html: false, over, differs: false };
+      const text = format === "html" ? `<pre>${escapeHtml(s)}</pre>` : s;
+      return { text, seen: s, html: false, over, differs: false };
     }
     if (ct === "text/html") {
       const { s, over } = take("html", p.body);
       // blank HTML is no HTML: a plain sibling stands
       if (s.trim() === "") return { ...NONE, over };
-      return { text: htmlToText(s), html: true, over, differs: false };
+      // seen is what a reader sees, for the plainDiffers check. In the
+      // other formats it is worked out only if a plain sibling needs
+      // comparing (combine), from rawHtml, so a large body is not parsed
+      // twice for nothing.
+      const text = format === "markdown" ? htmlToMarkdown(s) : format === "html" ? sanitizeHtml(s) : htmlToText(s);
+      return { text, seen: format === "text" ? text : null, rawHtml: s, html: true, over, differs: false };
     }
     return NONE;
   };
@@ -893,7 +906,8 @@ export function shownBody(root) {
       for (const r of rs) if (r.html) shown = r; // the last HTML alternative
       const plain = rs.find((r) => !r.html && r.text.trim() !== "");
       if (shown) {
-        const differs = shown.differs || Boolean(plain && plainDiffers(stripInvisible(plain.text), stripInvisible(shown.text)));
+        const shownSeen = shown.seen ?? htmlToText(shown.rawHtml || "");
+        const differs = shown.differs || Boolean(plain && plainDiffers(stripInvisible(plain.seen), stripInvisible(shownSeen)));
         return { ...shown, differs };
       }
       let last = NONE;
@@ -903,6 +917,7 @@ export function shownBody(root) {
     const kept = rs.filter((r) => r.text.trim() !== "");
     return {
       text: kept.length === 1 ? kept[0].text : kept.map((r) => r.text).join("\n\n"),
+      seen: kept.map((r) => r.seen ?? "").join("\n\n"),
       html: rs.some((r) => r.html),
       over: rs.some((r) => r.over),
       differs: rs.some((r) => r.differs),
@@ -1086,6 +1101,11 @@ export function plainDiffers(plain, shown) {
 
 async function mailRead(args, ctx) {
   const s = ctx.settings;
+  const format = optString(args, "format") ?? "markdown";
+  if (!BODY_FORMATS.includes(format)) fail("invalid_argument", "format must be markdown, text or html.");
+  if (format === "html" && !s.htmlAccess) {
+    fail("refused", "HTML bodies are off. The user can allow them in MCP for Thunderbird's options (Allow HTML mail bodies); Markdown already keeps the formatting.");
+  }
   const maxChars = limitArg(args.max_chars, DEFAULT_MAX_CHARS, MAX_CHARS, "max_chars");
   const wantHeaders = optBool(args, "headers") === true;
   const run = newRun();
@@ -1098,11 +1118,11 @@ async function mailRead(args, ctx) {
   answered(atts);
   const list = Array.isArray(atts) ? atts : [];
 
-  // The text is what a reader sees (shownBody): in each alternative group
-  // the HTML part through htmlToText (a plain alternative can hold text
-  // the reader is never shown), every text part of a mixed message, and
-  // nothing from inside an attached message.
-  const body = shownBody(full);
+  // The body is what a reader sees (shownBody), in the asked format: in
+  // each alternative group the HTML part (a plain alternative can hold
+  // text the reader is never shown), every text part of a mixed message,
+  // and nothing from inside an attached message.
+  const body = shownBody(full, format);
   const source = stripInvisible(body.text);
   const { text, cut } = truncate(source, maxChars);
   const over = body.over;
@@ -1117,6 +1137,7 @@ async function mailRead(args, ctx) {
       replyTo: clip(firstHeader(full, "reply-to")),
     },
     auth: authResults(full && full.headers),
+    format,
     text: wrapUntrusted(text),
     truncated: cut || over,
     attachments: list.slice(0, ATTACHMENT_LIST).map(listedAttachment),
@@ -1141,6 +1162,11 @@ async function mailRead(args, ctx) {
 // shorten it.
 export const ATTACHMENT = { maxBytes: 50 * 1024 * 1024, budgetMs: 45_000 };
 const ATTACHMENT_TEXT = 20_000;
+const ATTACHMENT_TEXT_MAX = 200_000;
+// The largest attachment returned inline (mail_attachment inline: true).
+// Larger ones can still be saved to the attachment folder; inlining a
+// huge file would flood the client's context.
+export const ATTACHMENT_INLINE_MAX = 10 * 1024 * 1024;
 const NO_DIR = "Choose an attachment folder in MCP for Thunderbird's options first.";
 const TOO_LARGE = "The attachment is larger than 50 MiB.";
 const AMBIGUOUS = 'Several attachments in this message have that name; give the attachment\'s "part" from mail_read to pick one.';
@@ -1215,6 +1241,8 @@ async function mailAttachment(args, ctx) {
   const s = ctx.settings;
   const name = optString(args, "name");
   const part = optString(args, "part");
+  const inline = optBool(args, "inline") === true;
+  const maxChars = limitArg(args.max_chars, ATTACHMENT_TEXT, ATTACHMENT_TEXT_MAX, "max_chars");
   if (name === undefined && part === undefined) fail("invalid_argument", NO_NAME);
   const run = newRun(ATTACHMENT.budgetMs);
   const msg = await message(run, args.id, s);
@@ -1249,7 +1277,10 @@ async function mailAttachment(args, ctx) {
   // When Thunderbird lists no size, the File's own size below enforces the
   // 50 MiB limit, still before its bytes are read.
   if (typeof att.size === "number" && att.size > ATTACHMENT.maxBytes) fail("too_large", TOO_LARGE);
-  if (!isText && !s.attachmentDir) fail("refused", NO_DIR);
+  if (!isText && inline && typeof att.size === "number" && att.size > ATTACHMENT_INLINE_MAX) {
+    fail("too_large", "The attachment is larger than 10 MiB, too large to return inline. Fetch it without inline to save it in the attachment folder instead.");
+  }
+  if (!isText && !inline && !s.attachmentDir) fail("refused", NO_DIR);
 
   const file = answered(await call(run, () => tb().messages.getAttachmentFile(msg.id, att.partName)));
   if (!file || typeof file.size !== "number") fail("thunderbird_error", "Thunderbird did not return the attachment.");
@@ -1260,17 +1291,26 @@ async function mailAttachment(args, ctx) {
     // Plain text: at most 4 bytes a character, so this slice holds the
     // first 20000. HTML is cleaned like a body (ruling R23), from at most
     // BODY_CAP bytes.
-    const sliceBytes = isHtml ? BODY_CAP : ATTACHMENT_TEXT * 4;
+    const sliceBytes = isHtml ? BODY_CAP : maxChars * 4;
     const buf = answered(await call(run, () => file.slice(0, sliceBytes).arrayBuffer()));
     let text = rawBytes(att) ? decoderFor(charsetSource(att)).decode(buf) : latin1(buf);
     const partial = file.size > sliceBytes;
     if (partial) text = text.replace(/\uFFFD$/, "");
-    if (isHtml) text = htmlToText(text);
-    const { text: shown, cut } = truncate(stripInvisible(text), ATTACHMENT_TEXT);
-    return { name: shownName, contentType, text: wrapUntrusted(shown), truncated: cut || partial };
+    if (isHtml) text = htmlToMarkdown(text);
+    const { text: shown, cut } = truncate(stripInvisible(text), maxChars);
+    return { name: shownName, contentType, format: isHtml ? "markdown" : "text", text: wrapUntrusted(shown), truncated: cut || partial };
   }
 
+  if (inline && file.size > ATTACHMENT_INLINE_MAX) {
+    fail("too_large", "The attachment is larger than 10 MiB, too large to return inline. Fetch it without inline to save it in the attachment folder instead.");
+  }
   const buf = answered(await call(run, () => file.arrayBuffer()));
+  if (inline) {
+    return withResource(
+      { name: shownName, contentType, size: buf.byteLength, inline: true },
+      { name: shownName, mimeType: contentType, data: base64(buf) },
+    );
+  }
   return withSave({ name: shownName, contentType, size: buf.byteLength }, { name: shownName, data: base64(buf) });
 }
 

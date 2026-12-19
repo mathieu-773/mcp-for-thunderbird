@@ -17,6 +17,7 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -245,7 +246,33 @@ func (s *Server) handler(tool string) mcp.ToolHandler {
 			}
 			content = withSaved(content, path)
 		}
-		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(content)}}}, nil
+		blocks := []mcp.Content{&mcp.TextContent{Text: string(content)}}
+		if res.Resource != nil {
+			blocks = append(blocks, resourceBlock(res.Resource))
+		}
+		return &mcp.CallToolResult{Content: blocks}, nil
+	}
+}
+
+// resourceBlock turns an inline attachment into the MCP content block a
+// client can read: an image or audio block for those types, else an
+// embedded resource (a PDF, say) with its bytes.
+func resourceBlock(r *bridge.ResourceFile) mcp.Content {
+	mime := strings.ToLower(strings.TrimSpace(strings.Split(r.MimeType, ";")[0]))
+	switch {
+	case strings.HasPrefix(mime, "image/"):
+		return &mcp.ImageContent{Data: r.Data, MIMEType: mime}
+	case strings.HasPrefix(mime, "audio/"):
+		return &mcp.AudioContent{Data: r.Data, MIMEType: mime}
+	default:
+		if mime == "" {
+			mime = "application/octet-stream"
+		}
+		return &mcp.EmbeddedResource{Resource: &mcp.ResourceContents{
+			URI:      "attachment:///" + url.PathEscape(r.Name),
+			MIMEType: mime,
+			Blob:     r.Data,
+		}}
 	}
 }
 

@@ -56,10 +56,19 @@ type SaveFile struct {
 	Data []byte
 }
 
+// ResourceFile is a file the add-on returns inline, for the MCP client to
+// read itself (mail_attachment with inline: true).
+type ResourceFile struct {
+	Name     string
+	MimeType string
+	Data     []byte
+}
+
 // Result is a successful tool result.
 type Result struct {
-	Content json.RawMessage
-	Save    *SaveFile
+	Content  json.RawMessage
+	Save     *SaveFile
+	Resource *ResourceFile
 }
 
 // CallError is a failed tool call, coded as in the shared contract.
@@ -111,6 +120,11 @@ type frame struct {
 		Name string `json:"name"`
 		Data string `json:"data"`
 	} `json:"save,omitempty"`
+	Resource *struct {
+		Name     string `json:"name"`
+		MimeType string `json:"mimeType"`
+		Data     string `json:"data"`
+	} `json:"resource,omitempty"`
 	Error json.RawMessage `json:"error,omitempty"`
 	Port  *int            `json:"port,omitempty"`
 	Req   string          `json:"req,omitempty"`
@@ -593,6 +607,13 @@ func toOutcome(f frame) outcome {
 			return outcome{err: tbErr("Thunderbird sent an undecodable attachment")}
 		}
 		res.Save = &SaveFile{Name: f.Save.Name, Data: data}
+	}
+	if f.Resource != nil {
+		data, err := base64.StdEncoding.DecodeString(f.Resource.Data)
+		if err != nil {
+			return outcome{err: tbErr("Thunderbird sent an undecodable attachment")}
+		}
+		res.Resource = &ResourceFile{Name: f.Resource.Name, MimeType: f.Resource.MimeType, Data: data}
 	}
 	return outcome{res: res}
 }

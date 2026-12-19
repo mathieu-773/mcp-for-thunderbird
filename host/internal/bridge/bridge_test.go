@@ -351,6 +351,25 @@ func TestResultWithSave(t *testing.T) {
 	}
 }
 
+func TestResultWithResource(t *testing.T) {
+	b, f := newPair(t)
+	payload := []byte("%PDF-1.4 hello")
+	go func() {
+		m := f.recv()
+		f.send(map[string]any{"type": "result", "id": m["id"], "ok": true,
+			"content":  map[string]any{"inline": true},
+			"resource": map[string]any{"name": "a.pdf", "mimeType": "application/pdf", "data": base64.StdEncoding.EncodeToString(payload)}})
+	}()
+	res, err := b.Call(context.Background(), "mail_attachment", json.RawMessage(`{}`), "x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Resource == nil || res.Resource.Name != "a.pdf" || res.Resource.MimeType != "application/pdf" ||
+		!bytes.Equal(res.Resource.Data, payload) {
+		t.Fatalf("resource = %+v", res.Resource)
+	}
+}
+
 // A Thunderbird that stops reading must not hold calls or replies past the
 // call timeout: the writer goroutine is stuck, the callers are not.
 func TestStalledReaderBoundsCallsAndReplies(t *testing.T) {

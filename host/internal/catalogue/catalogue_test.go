@@ -205,10 +205,10 @@ func TestLimits(t *testing.T) {
 	if m := props(t, "mail_contacts")["limit"]["default"]; m != 25 {
 		t.Errorf("contacts limit default = %v", m)
 	}
-	if m := props(t, "mail_read")["max_chars"]["maximum"]; m != 50000 {
+	if m := props(t, "mail_read")["max_chars"]["maximum"]; m != 200000 {
 		t.Errorf("max_chars maximum = %v", m)
 	}
-	if m := props(t, "mail_read")["max_chars"]["default"]; m != 8000 {
+	if m := props(t, "mail_read")["max_chars"]["default"]; m != 20000 {
 		t.Errorf("max_chars default = %v", m)
 	}
 }

@@ -20,11 +20,21 @@ import { assertSupported } from "./features.js";
 export const HANDLERS = Object.create(null);
 
 const SAVE = Symbol("save");
+const RESOURCE = Symbol("resource");
 
 // withSave makes a handler result that also asks the host to write a file
 // ({name, data} with data base64) into the attachment folder.
 export function withSave(content, save) {
   return { [SAVE]: save, content };
+}
+
+// withResource makes a handler result that also carries a file inline
+// ({name, mimeType, data} with data base64), which the host returns to the
+// MCP client as an embedded resource (an image/audio block for those
+// types), so the agent can read the attachment itself instead of only
+// being told where it was saved.
+export function withResource(content, resource) {
+  return { [RESOURCE]: resource, content };
 }
 
 const GENERIC = "Thunderbird could not complete the request.";
@@ -99,6 +109,9 @@ export async function dispatch(call) {
     if (out && typeof out === "object" && SAVE in out) {
       msg.content = out.content;
       msg.save = out[SAVE];
+    } else if (out && typeof out === "object" && RESOURCE in out) {
+      msg.content = out.content;
+      msg.resource = out[RESOURCE];
     } else {
       msg.content = out === undefined ? null : out;
     }

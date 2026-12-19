@@ -6,6 +6,8 @@ AI apps such as Claude Desktop, Claude Code, Codex and Cursor connect to outside
 
 MCP for Thunderbird works with Thunderbird. It is not made by, endorsed by or affiliated with Mozilla or MZLA Technologies, the makers of Thunderbird.
 
+> **This fork** (Mathieu's patch, 2026-12-19) keeps the safety model and changes three things: `mail_read` returns **Markdown by default** (headings, lists, tables and links kept, hidden text still removed; `format: "text"` for plain text, `format: "html"` for the sanitised original HTML only when "Allow HTML mail bodies" is ticked in the options), the body cap is 20,000 characters by default (200,000 at most), and `mail_attachment` with `inline: true` returns a non-text attachment (a PDF, say) as an embedded MCP resource the AI app can read itself, up to 10 MiB, instead of only saving it to the attachment folder.
+
 ## How it works
 
 MCP for Thunderbird has two parts:
@@ -21,7 +23,7 @@ The tools come in groups, and you switch each group on or off in the add-on's op
 
 | Group | Tools | What they do |
 |---|---|---|
-| Read | `mail_accounts`, `mail_folders`, `mail_search`, `mail_read`, `mail_thread`, `mail_attachment`, `mail_filter_suggest`, `mail_tags` | List accounts and folders; search mail by sender, recipient, subject, text, date, folder, tags, junk state, or mail to or from you; read one message; list the messages in a conversation; save an attachment to a folder you choose; describe a message filter for you to create; list your tags with their colours. |
+| Read | `mail_accounts`, `mail_folders`, `mail_search`, `mail_read`, `mail_thread`, `mail_attachment`, `mail_filter_suggest`, `mail_tags` | List accounts and folders; search mail by sender, recipient, subject, text, date, folder, tags, junk state, or mail to or from you; read one message as Markdown with its formatting kept (plain text, or sanitised HTML if you allow it in the options); list the messages in a conversation; fetch an attachment inline so the AI app can read it, or save it to a folder you choose; describe a message filter for you to create; list your tags with their colours. |
 | Organise | `mail_mark`, `mail_tag`, `mail_move`, `mail_archive`, `mail_trash` | Mark as read or flagged; add or remove tags; move or copy to another folder; archive; move to Trash. Moving, archiving and moving to Trash give back each message's new id, so the AI app can go on working with it. |
 | Draft | `mail_draft`, `mail_compose` | Save a new message, reply or forward to Drafts (Thunderbird 153 or later); open a filled-in compose window for you to check and send. |
 | Contacts | `mail_contacts` | Look people up in your address books, and optionally find mailing lists with their members. Address books belong to the whole profile, so this searches every local address book, Collected Addresses included, whatever accounts you ticked. |

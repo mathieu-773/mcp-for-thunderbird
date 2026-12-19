@@ -36,6 +36,10 @@ export const DEFAULTS = Object.freeze({
   groups: Object.freeze({ read: true, organise: true, compose: false, contacts: false }),
   send: Object.freeze({ enabled: false, allow: Object.freeze([]) }),
   attachmentDir: "",
+  // htmlAccess lets mail_read return a message's sanitised HTML when the
+  // agent asks for format "html". Off by default: Markdown (the default
+  // format) already keeps the formatting, without the hidden markup.
+  htmlAccess: false,
   excludedFolders: Object.freeze([]),
   knownFolders: Object.freeze({}),
   paused: false,

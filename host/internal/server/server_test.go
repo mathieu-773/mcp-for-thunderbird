@@ -347,6 +347,35 @@ func TestSaveWritesFile(t *testing.T) {
 	}
 }
 
+func TestInlineAttachmentResource(t *testing.T) {
+	h := newHarness(t, []string{"mail_attachment"})
+	h.addon.setReply(func(map[string]any) map[string]any {
+		return map[string]any{"ok": true, "content": map[string]any{"name": "report.pdf", "size": 5, "inline": true},
+			"resource": map[string]any{"name": "report.pdf", "mimeType": "application/pdf", "data": base64.StdEncoding.EncodeToString([]byte("%PDF-"))}}
+	})
+	cs := h.connect(t, nil)
+	res, err := call(t, cs, "mail_attachment", map[string]any{"id": "m1.x", "name": "report.pdf", "inline": true})
+	if err != nil || res.IsError {
+		t.Fatalf("call: %v %q", err, text(res))
+	}
+	if len(res.Content) != 2 {
+		t.Fatalf("content blocks = %d, want text + embedded resource", len(res.Content))
+	}
+	er, ok := res.Content[1].(*mcp.EmbeddedResource)
+	if !ok {
+		t.Fatalf("second block = %T, want *mcp.EmbeddedResource", res.Content[1])
+	}
+	if er.Resource.MIMEType != "application/pdf" || string(er.Resource.Blob) != "%PDF-" ||
+		er.Resource.URI != "attachment:///report.pdf" {
+		t.Fatalf("resource = %+v", er.Resource)
+	}
+	// Nothing was written to the attachment folder.
+	entries, err := os.ReadDir(h.attDir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("attachment dir = %v, %v; want empty", entries, err)
+	}
+}
+
 func TestDraftAttachmentResolved(t *testing.T) {
 	h := newHarness(t, []string{"mail_draft"})
 	if err := os.WriteFile(filepath.Join(h.attDir, "notes.txt"), []byte("attached text"), 0o600); err != nil {

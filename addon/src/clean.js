@@ -955,6 +955,72 @@ function unreadable(ctx) {
 // a custom property can hold either).
 const IMAGE = /(?:url|gradient|var)\s*\(/;
 
+// childCtx works out the reading context an element gives its children
+// (colours, font size, pre, clipping), or null when the element prunes
+// its whole subtree (prunes). Shared by htmlToText and htmlToMarkdown so
+// both hide exactly the same text.
+function childCtx(node, tag, st, ctx) {
+  const px = sizeOf(node, tag, st, ctx.px);
+  if (prunes(st, px)) return null;
+
+  // Colours: CONFLICT or an unreadable value make the colour unknown.
+  const colorDecl = st.has("color") ? st.get("color") : tag === "font" ? node.getAttribute("color") : null;
+  let color = ctx.color;
+  if (colorDecl === CONFLICT) color = null;
+  else if (colorDecl != null) color = normColor(colorDecl);
+  // -webkit-text-fill-color is inherited; currentcolor (its initial
+  // value) defers to color again.
+  const fillDecl = st.get("-webkit-text-fill-color");
+  let fill = ctx.fill;
+  if (fillDecl === CONFLICT) fill = null;
+  else if (typeof fillDecl === "string") {
+    if (/^(?:currentcolor|initial|revert(?:-layer)?)$/.test(fillDecl)) fill = undefined;
+    else if (!/^(?:inherit|unset)$/.test(fillDecl)) fill = normColor(fillDecl);
+  }
+  let bg = ctx.bg;
+  const bgc = st.get("background-color");
+  const short = st.get("background");
+  // own is the background colour this element declares: undefined
+  // when it declares none, null when the colour is unknown (a value
+  // this cannot read, or a shorthand with no colour in it).
+  let own;
+  // unread: a colour is declared but this cannot read it
+  let unread = false;
+  if (bgc === CONFLICT || short === CONFLICT) {
+    own = null;
+    unread = true;
+  } else if (bgc != null) {
+    own = normColor(bgc);
+    unread = own === null;
+  } else if (short != null) own = colorIn(short);
+  else if (node.getAttribute("bgcolor") != null) {
+    own = normColor(node.getAttribute("bgcolor"));
+    unread = own === null;
+  }
+  if (own !== undefined) bg = own === TRANSPARENT ? ctx.bg : own;
+  // Over a background image or gradient the colour behind the text is
+  // unknown.
+  const image = st.get("background-image");
+  const drawn =
+    image === CONFLICT || (typeof image === "string" && image !== "none") || (typeof short === "string" && IMAGE.test(short)) || Boolean(node.getAttribute("background"));
+  if (drawn) bg = null;
+  // background-clip: text paints this element's background through
+  // its text and its descendants' text. Transparent text shows only
+  // when there is something to paint: an image or gradient, or a
+  // colour that differs from the background behind it (or one this
+  // cannot read, which counts as shown).
+  const clipDecl = [st.get("background-clip"), st.get("-webkit-background-clip")];
+  const clips = clipDecl.some((v) => v === CONFLICT || (typeof v === "string" && /\btext\b/.test(v)));
+  const paints = drawn || unread || (typeof own === "string" && own !== TRANSPARENT && !(ctx.bg && alike(own, ctx.bg)));
+  const clipText = ctx.clipText || (clips && paints);
+  // text-indent is inherited and moves the first line of each block
+  // it applies to: far to the left, that line is off-screen.
+  const ti = st.get("text-indent");
+  const indent = ti === CONFLICT ? false : ti != null ? farOff(ti, px) : ctx.indent;
+  const next = { color, fill, bg, px, pre: ctx.pre || tag === "pre", clipText, indent, hideLine: ctx.hideLine };
+  return { px, st, next, indent };
+}
+
 // htmlToText turns HTML into readable plain text (see the file comment).
 // The walk is iterative, so deep nesting cannot overflow the stack.
 export function htmlToText(html) {
@@ -991,64 +1057,10 @@ export function htmlToText(html) {
       // (content-visibility), which a display value does not undo.
       const hidden = node.getAttribute("hidden");
       if (hidden !== null && (hidden.trim().toLowerCase() === "until-found" || !liftsHidden(st.get("display")))) continue;
-      const px = sizeOf(node, tag, st, ctx.px);
-      if (prunes(st, px)) continue;
-
-      // Colours: CONFLICT or an unreadable value make the colour unknown.
-      const colorDecl = st.has("color") ? st.get("color") : tag === "font" ? node.getAttribute("color") : null;
-      let color = ctx.color;
-      if (colorDecl === CONFLICT) color = null;
-      else if (colorDecl != null) color = normColor(colorDecl);
-      // -webkit-text-fill-color is inherited; currentcolor (its initial
-      // value) defers to color again.
-      const fillDecl = st.get("-webkit-text-fill-color");
-      let fill = ctx.fill;
-      if (fillDecl === CONFLICT) fill = null;
-      else if (typeof fillDecl === "string") {
-        if (/^(?:currentcolor|initial|revert(?:-layer)?)$/.test(fillDecl)) fill = undefined;
-        else if (!/^(?:inherit|unset)$/.test(fillDecl)) fill = normColor(fillDecl);
-      }
-      let bg = ctx.bg;
-      const bgc = st.get("background-color");
-      const short = st.get("background");
-      // own is the background colour this element declares: undefined
-      // when it declares none, null when the colour is unknown (a value
-      // this cannot read, or a shorthand with no colour in it).
-      let own;
-      // unread: a colour is declared but this cannot read it
-      let unread = false;
-      if (bgc === CONFLICT || short === CONFLICT) {
-        own = null;
-        unread = true;
-      } else if (bgc != null) {
-        own = normColor(bgc);
-        unread = own === null;
-      } else if (short != null) own = colorIn(short);
-      else if (node.getAttribute("bgcolor") != null) {
-        own = normColor(node.getAttribute("bgcolor"));
-        unread = own === null;
-      }
-      if (own !== undefined) bg = own === TRANSPARENT ? ctx.bg : own;
-      // Over a background image or gradient the colour behind the text is
-      // unknown.
-      const image = st.get("background-image");
-      const drawn =
-        image === CONFLICT || (typeof image === "string" && image !== "none") || (typeof short === "string" && IMAGE.test(short)) || Boolean(node.getAttribute("background"));
-      if (drawn) bg = null;
-      // background-clip: text paints this element's background through
-      // its text and its descendants' text. Transparent text shows only
-      // when there is something to paint: an image or gradient, or a
-      // colour that differs from the background behind it (or one this
-      // cannot read, which counts as shown).
-      const clipDecl = [st.get("background-clip"), st.get("-webkit-background-clip")];
-      const clips = clipDecl.some((v) => v === CONFLICT || (typeof v === "string" && /\btext\b/.test(v)));
-      const paints = drawn || unread || (typeof own === "string" && own !== TRANSPARENT && !(ctx.bg && alike(own, ctx.bg)));
-      const clipText = ctx.clipText || (clips && paints);
-      // text-indent is inherited and moves the first line of each block
-      // it applies to: far to the left, that line is off-screen.
-      const ti = st.get("text-indent");
-      const indent = ti === CONFLICT ? false : ti != null ? farOff(ti, px) : ctx.indent;
-      next = { color, fill, bg, px, pre: ctx.pre || tag === "pre", clipText, indent, hideLine: ctx.hideLine };
+      const cc = childCtx(node, tag, st, ctx);
+      if (!cc) continue;
+      const { px, indent } = cc;
+      next = cc.next;
 
       if (tag === "br") {
         out.newline();
@@ -1094,4 +1106,334 @@ export function htmlToText(html) {
     for (let i = kids.length - 1; i >= 0; i--) stack.push({ node: kids[i], ctx: next });
   }
   return out.result();
+}
+
+// ---- HTML to Markdown ----
+//
+// htmlToMarkdown is htmlToText with the formatting kept: headings, bold,
+// italic, links as [text](url), lists, blockquotes, code, tables as pipe
+// tables. The hiding rules are exactly htmlToText's (childCtx, prunes,
+// unreadable): text a reader would not see is not in the Markdown either.
+// Image sources are never shown, only alt text, as in htmlToText.
+
+const MD_BLOCK = new Set([
+  "address", "article", "aside", "caption", "center", "dd", "details", "dialog", "div", "dl", "dt",
+  "fieldset", "figcaption", "figure", "footer", "form", "header", "hgroup", "main", "nav", "p",
+  "section", "summary",
+]);
+const MD_HEADING = { h1: 1, h2: 2, h3: 3, h4: 4, h5: 5, h6: 6 };
+
+// mdEscape escapes the Markdown characters that would change how a plain
+// run of email text reads back. Underscores and line-leading markers are
+// left alone: escaping them mangles ordinary addresses and prose, and an
+// agent reading the result is not a Markdown renderer.
+const mdEscape = (s) => s.replace(/([\\`*[\]])/g, "\\$1");
+
+// mdHref keeps a link target only when it is a scheme an email link can
+// sensibly carry; anything else (javascript:, data:, a bare fragment)
+// shows no target. Whitespace inside is removed, as in htmlToText, and
+// parentheses are percent-encoded so the [text](url) form cannot break.
+function mdHref(raw) {
+  const href = String(raw || "").replace(/\s+/g, "").slice(0, MAX_URL);
+  if (!/^(?:https?|mailto|tel):/i.test(href)) return null;
+  return href.replace(/\(/g, "%28").replace(/\)/g, "%29");
+}
+
+// wrapInline wraps an inline run in a Markdown marker, keeping any
+// surrounding white space outside the marker (**bold** , not **bold **).
+function wrapInline(inner, marker) {
+  const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(inner);
+  if (!m || m[2] === "") return inner;
+  return `${m[1]}${marker}${m[2]}${marker}${m[3]}`;
+}
+
+const mdBlock = (inner) => {
+  const t = inner.trim();
+  return t === "" ? "" : `\n\n${t}\n\n`;
+};
+
+// mdList renders a ul/ol from its li children's Markdown. A nested list
+// inside an item is indented under it.
+function mdList(items, ordered, start) {
+  const lines = [];
+  items.forEach((item, i) => {
+    const body = item.trim();
+    if (body === "") return;
+    const marker = ordered ? `${start + i}. ` : "- ";
+    const pad = " ".repeat(marker.length);
+    const parts = body.split("\n");
+    lines.push(marker + parts[0]);
+    for (const p of parts.slice(1)) lines.push(p === "" ? "" : pad + p);
+  });
+  return lines.length === 0 ? "" : `\n\n${lines.join("\n")}\n\n`;
+}
+
+// mdTable renders rows of cell Markdown as a pipe table. The first row is
+// the header (email tables rarely mark one up); short rows are padded.
+function mdTable(rows) {
+  const clean = rows
+    .map((r) => r.map((c) => c.replace(/\s+/g, " ").trim().replace(/\|/g, "\\|")))
+    .filter((r) => r.some((c) => c !== ""));
+  if (clean.length === 0) return "";
+  const width = Math.max(...clean.map((r) => r.length));
+  const line = (r) => `| ${Array.from({ length: width }, (_, i) => r[i] ?? "").join(" | ")} |`;
+  const out = [line(clean[0]), `| ${Array.from({ length: width }, () => "---").join(" | ")} |`];
+  for (const r of clean.slice(1)) out.push(line(r));
+  return `\n\n${out.join("\n")}\n\n`;
+}
+
+// combineMd folds an element's children's Markdown into its own, by tag.
+function combineMd(node, tag, kids, frames) {
+  const inner = kids.join("");
+  if (MD_HEADING[tag]) {
+    const t = inner.replace(/\s+/g, " ").trim();
+    return t === "" ? "" : `\n\n${"#".repeat(MD_HEADING[tag])} ${t}\n\n`;
+  }
+  switch (tag) {
+    case "strong":
+    case "b":
+      return wrapInline(inner, "**");
+    case "em":
+    case "i":
+      return wrapInline(inner, "*");
+    case "s":
+    case "del":
+    case "strike":
+      return wrapInline(inner, "~~");
+    case "code": {
+      const t = inner.replace(/\s+/g, " ").trim();
+      return t === "" ? "" : ` \`${t.replace(/`/g, "'")}\` `;
+    }
+    case "a": {
+      const href = mdHref(node.getAttribute("href"));
+      const t = inner.trim();
+      if (!href || t === "") return inner;
+      if (t === href || t === href.replace(/^mailto:/i, "")) return t;
+      return `[${t}](${href})`;
+    }
+    case "blockquote": {
+      const t = inner.trim();
+      if (t === "") return "";
+      return `\n\n${t.split("\n").map((l) => (l === "" ? ">" : `> ${l}`)).join("\n")}\n\n`;
+    }
+    case "pre": {
+      const t = inner.replace(/^\n+|\n+$/g, "");
+      return t.trim() === "" ? "" : `\n\n\`\`\`\n${t}\n\`\`\`\n\n`;
+    }
+    case "ul":
+    case "ol": {
+      const items = [];
+      let n = 0;
+      for (const child of node.childNodes) {
+        const ct = child.nodeType === 1 ? String(child.localName || "").toLowerCase() : "";
+        if (ct === "li") {
+          items.push(kids[n]);
+        } else if ((ct === "ul" || ct === "ol") && kids[n].trim() !== "") {
+          // Thunderbird's compose editor nests <ul>/<ol> directly inside
+          // <ul>/<ol> instead of inside the preceding <li>.
+          const nested = kids[n].trim();
+          if (items.length > 0) items[items.length - 1] = `${items[items.length - 1].trimEnd()}\n${nested}`;
+          else items.push(nested);
+        }
+        n++;
+      }
+      const start = tag === "ol" ? parseInt(node.getAttribute("start"), 10) || 1 : 1;
+      return mdList(items.length > 0 ? items : [inner], tag === "ol", start);
+    }
+    case "li":
+      return inner;
+    case "table": {
+      const rows = [];
+      const collect = (el, outs) => {
+        let n = 0;
+        for (const child of el.childNodes) {
+          const ct = child.nodeType === 1 ? String(child.localName || "").toLowerCase() : "";
+          if (ct === "tr") {
+            const cells = [];
+            let m = 0;
+            for (const cell of child.childNodes) {
+              const cellTag = cell.nodeType === 1 ? String(cell.localName || "").toLowerCase() : "";
+              if (cellTag === "td" || cellTag === "th") cells.push(outs[n].cells[m] ?? "");
+              m++;
+            }
+            rows.push(cells);
+          } else if (ct === "thead" || ct === "tbody" || ct === "tfoot") {
+            collect(child, outs[n].kids);
+          }
+          n++;
+        }
+      };
+      collect(node, frames);
+      return mdTable(rows);
+    }
+    case "td":
+    case "th":
+    case "tr":
+    case "thead":
+    case "tbody":
+    case "tfoot":
+      return inner;
+    default:
+      return MD_BLOCK.has(tag) ? mdBlock(inner) : inner;
+  }
+}
+
+export function htmlToMarkdown(html) {
+  const src = String(html ?? "");
+  if (src === "") return "";
+  const doc = new globalThis.DOMParser().parseFromString(src, "text/html");
+  const sheet = sheetStyles(doc);
+  const rootCtx = { color: null, fill: undefined, bg: PANE, px: DEFAULT_PX, pre: false, clipText: false, indent: false, hideLine: -1 };
+  // Iterative, like htmlToText: each frame collects its children's
+  // Markdown, then combineMd folds them by tag. cells/kids keep the
+  // per-child results a table needs.
+  const top = { node: doc, ctx: rootCtx, kids: null, out: "", cells: [] };
+  const stack = [top];
+  while (stack.length > 0) {
+    const f = stack[stack.length - 1];
+    const { node, ctx } = f;
+    if (f.kids === null) {
+      if (node.nodeType === 3) {
+        const raw = String(node.data ?? node.nodeValue ?? "");
+        f.out = unreadable(ctx) ? "" : ctx.pre ? raw : mdEscape(raw.replace(/\s+/g, " "));
+        stack.pop();
+        continue;
+      }
+      let next = ctx;
+      if (node.nodeType === 1) {
+        const tag = String(node.localName || "").toLowerCase();
+        f.tag = tag;
+        if (REMOVE.has(tag)) {
+          f.out = "";
+          stack.pop();
+          continue;
+        }
+        const st = styleOf(node, sheet);
+        const hidden = node.getAttribute("hidden");
+        if (hidden !== null && (hidden.trim().toLowerCase() === "until-found" || !liftsHidden(st.get("display")))) {
+          f.out = "";
+          stack.pop();
+          continue;
+        }
+        const cc = childCtx(node, tag, st, ctx);
+        if (!cc) {
+          f.out = "";
+          stack.pop();
+          continue;
+        }
+        next = cc.next;
+        if (tag === "br") {
+          f.out = "\n";
+          stack.pop();
+          continue;
+        }
+        if (tag === "hr") {
+          f.out = "\n\n---\n\n";
+          stack.pop();
+          continue;
+        }
+        if (tag === "img") {
+          const alt = String(node.getAttribute("alt") || "").replace(/\s+/g, " ").trim();
+          f.out = unreadable(next) || dot(node, st, cc.px) || alt === "" ? "" : `[image: ${mdEscape(alt)}]`;
+          stack.pop();
+          continue;
+        }
+      }
+      f.kids = [];
+      const kids = node.childNodes;
+      if (kids) {
+        for (let i = 0; i < kids.length; i++) f.kids.push({ node: kids[i], ctx: next, kids: null, out: "", cells: [] });
+        for (let i = f.kids.length - 1; i >= 0; i--) stack.push(f.kids[i]);
+        continue;
+      }
+      f.out = "";
+      stack.pop();
+      continue;
+    }
+    // Children done: fold them. A tr frame remembers its cells' Markdown
+    // for the enclosing table.
+    const outs = f.kids.map((k) => k.out);
+    f.cells = outs;
+    f.out = f.tag ? combineMd(node, f.tag, outs, f.kids) : outs.join("");
+    stack.pop();
+  }
+  return top.out
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+// ---- Sanitised HTML ----
+//
+// sanitizeHtml returns the message's HTML with active content removed:
+// script/style/head/template/noscript/iframe/object/embed (REMOVE), form
+// controls, svg/math, comments, every attribute except a link's href, an
+// image's src/alt/width/height and a cell's colspan/rowspan, and href/src values that
+// are not http(s), mailto, tel, cid or a data:image. Hidden elements stay:
+// this format is behind the user's opt-in toggle, and seeing the original
+// markup, hidden parts included, is its point. The result is still wrapped
+// as untrusted content by the caller.
+const SANITIZE_REMOVE = new Set([...REMOVE, "form", "button", "input", "select", "textarea", "svg", "math", "link", "meta", "base", "frame", "frameset", "applet", "audio", "video", "source", "track"]);
+const SANITIZE_ATTRS = { a: ["href"], img: ["src", "alt", "width", "height"], td: ["colspan", "rowspan"], th: ["colspan", "rowspan"] };
+
+function safeUrl(raw, img) {
+  const v = String(raw || "").replace(/[\s\u0000-\u001f\u007f]+/g, "");
+  if (/^(?:https?|mailto|tel|cid):/i.test(v)) return v;
+  if (img && /^data:image\/(?:png|jpe?g|gif|webp);base64,/i.test(v)) return v;
+  return null;
+}
+
+export function sanitizeHtml(html) {
+  const src = String(html ?? "");
+  if (src === "") return "";
+  const doc = new globalThis.DOMParser().parseFromString(src, "text/html");
+  const stack = [doc];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    const kids = node.childNodes;
+    if (!kids) continue;
+    for (let i = kids.length - 1; i >= 0; i--) {
+      const child = kids[i];
+      if (child.nodeType === 8) {
+        child.remove();
+        continue;
+      }
+      if (child.nodeType !== 1) continue;
+      const tag = String(child.localName || "").toLowerCase();
+      // A body nested inside content is a parser artefact, not the
+      // message's body; head is in SANITIZE_REMOVE via REMOVE.
+      const parentTag = String(node.localName || "").toLowerCase();
+      if (SANITIZE_REMOVE.has(tag) || (tag === "body" && parentTag !== "html" && parentTag !== "")) {
+        child.remove();
+        continue;
+      }
+      const keep = SANITIZE_ATTRS[tag] || [];
+      for (const attr of [...child.attributes]) {
+        const name = String(attr.name || "").toLowerCase();
+        if (!keep.includes(name)) {
+          child.removeAttribute(attr.name);
+          continue;
+        }
+        if (name === "href" || name === "src") {
+          const v = safeUrl(attr.value, tag === "img");
+          if (v === null) child.removeAttribute(attr.name);
+          else child.setAttribute(name, v);
+        }
+      }
+      stack.push(child);
+    }
+  }
+  const body = doc.body;
+  if (body && String(body.innerHTML || "").trim() !== "") return String(body.innerHTML).trim();
+  // A parser that leaves the content outside an empty body (linkedom in
+  // the tests): serialise the top-level nodes instead, minus head/body.
+  const parts = [];
+  for (const child of doc.childNodes || []) {
+    if (child.nodeType === 3) parts.push(String(child.data ?? ""));
+    else if (child.nodeType === 1 && !["head", "body"].includes(String(child.localName || "").toLowerCase())) {
+      parts.push(String(child.outerHTML || ""));
+    }
+  }
+  // Empty head/body pairs are a parser artefact (linkedom in the tests).
+  return parts.join("").replace(/<head><\/head><body><\/body>/g, "").trim();
 }

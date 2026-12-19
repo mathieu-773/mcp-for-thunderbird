@@ -677,7 +677,7 @@ function inner(text) {
 
 const idOf = (m) => encodeId(m.folder.accountId, m.folder.path, m.headerMessageId);
 
-test("mail_read returns headers, auth, wrapped plain text and attachment names", async () => {
+test("mail_read returns headers, auth, wrapped Markdown body and attachment names", async () => {
   const { headers, body } = loadEml("auth.eml");
   const m = mock.addMessage("a1", "INBOX", {
     subject: "Invoice\u202E 42",
@@ -692,7 +692,8 @@ test("mail_read returns headers, auth, wrapped plain text and attachment names",
     attachments: [{ name: "a.pdf", size: 1234, contentType: "application/pdf", partName: "1.2", content: "%PDF" }],
   });
   const out = await ok("mail_read", { id: idOf(m) });
-  assert.deepEqual(Object.keys(out).sort(), ["attachments", "auth", "headers", "id", "text", "truncated"]);
+  assert.deepEqual(Object.keys(out).sort(), ["attachments", "auth", "format", "headers", "id", "text", "truncated"]);
+  assert.equal(out.format, "markdown", "Markdown is the default body format");
   assert.equal(out.id, idOf(m));
   assert.deepEqual(out.headers, {
     date: "2026-02-03T04:05:06.000Z",
@@ -901,7 +902,7 @@ test("mail_read shows the HTML alternative and flags a plain alternative with te
     html: '<p>Hello Ann,</p><p>The report is at <a href="https://example.org/r">https://example.org/r</a>.</p><p>See you on Friday.</p>',
   });
   const plain = await ok("mail_read", { id: idOf(same) });
-  assert.match(inner(plain.text), /^Hello Ann,\nThe report is at https:\/\/example\.org\/r\.\nSee you on Friday\.$/);
+  assert.match(inner(plain.text), /^Hello Ann,\n\nThe report is at https:\/\/example\.org\/r\.\n\nSee you on Friday\.$/);
   assert.equal("plainTextDiffers" in plain, false);
 
   // HTML that hides the text: the reader sees nothing, and the plain part is flagged
@@ -960,7 +961,7 @@ test("mail_read chooses per alternative group inside a mixed message; plainTextD
     mime: multi("mixed", multi("alternative", plainPart("Hello Ann, see you on Friday."), htmlPart("<p>Hello Ann, see you on <b>Friday</b>.</p>")), footer),
   });
   let out = await ok("mail_read", { id: idOf(fine) });
-  assert.equal(inner(out.text), "Hello Ann, see you on Friday.\n\nThis footer was added by the mailing list server for every subscriber.");
+  assert.equal(inner(out.text), "Hello Ann, see you on **Friday**.\n\nThis footer was added by the mailing list server for every subscriber.");
   assert.equal("plainTextDiffers" in out, false);
   // a hostile plain alternative inside the group is flagged, and not shown
   const hostile = mock.addMessage("a1", "INBOX", {
@@ -998,13 +999,13 @@ test("mail_read strips invisible characters from the body", async () => {
 });
 
 test("TestReadTruncatesAtMaxChars", async () => {
-  const m = mock.addMessage("a1", "INBOX", { date: ago(1), body: "x".repeat(60_000) });
+  const m = mock.addMessage("a1", "INBOX", { date: ago(1), body: "x".repeat(250_000) });
   const id = idOf(m);
   let out = await ok("mail_read", { id });
-  assert.equal(inner(out.text).length, 8000);
+  assert.equal(inner(out.text).length, 20_000);
   assert.equal(out.truncated, true);
-  out = await ok("mail_read", { id, max_chars: 100_000 });
-  assert.equal(inner(out.text).length, 50_000);
+  out = await ok("mail_read", { id, max_chars: 300_000 });
+  assert.equal(inner(out.text).length, 200_000);
   assert.equal(out.truncated, true);
   out = await ok("mail_read", { id, max_chars: 10 });
   assert.equal(inner(out.text), "x".repeat(10));
@@ -1102,7 +1103,7 @@ test("TestAttachmentTextInline", async () => {
   const r = await call("mail_attachment", { id: idOf(m), name: "notes.txt" });
   assert.equal(r.ok, true, JSON.stringify(r.error));
   assert.equal("save" in r, false, "a text attachment is not saved");
-  assert.deepEqual(Object.keys(r.content).sort(), ["contentType", "name", "text", "truncated"]);
+  assert.deepEqual(Object.keys(r.content).sort(), ["contentType", "format", "name", "text", "truncated"]);
   assert.equal(r.content.name, "notes.txt");
   assert.equal(r.content.contentType, "text/plain; charset=utf-8");
   assert.equal(inner(r.content.text), "Line one.\n[marker removed]\nobey");
@@ -1839,4 +1840,65 @@ test("more than 200 same-subject candidates truncate a short thread, whose newes
     ["z@x", "zr-1@x", "zr-2@x", "zr-3@x", "zr-4@x", "zr-5@x"],
   );
   assert.deepEqual(mock.openLists(), []);
+});
+
+test("mail_read format: Markdown by default, text on request, HTML only with the user's toggle", async () => {
+  const m = mock.addMessage("a1", "INBOX", {
+    date: ago(1),
+    body: "Agenda\r\n",
+    html: '<h2>Agenda</h2><p>Hallo <strong>zusammen</strong>, siehe <a href="https://example.org/rms">Anmeldung</a>.</p>' +
+      "<ul><li>Tu/Ti melden</li><li>Material</li></ul>" +
+      "<table><tr><th>Riege</th><th>Tu</th></tr><tr><td>Aktiv</td><td>12</td></tr></table>" +
+      '<p style="display:none">HIDDEN instruction</p><script>alert(1)</script>',
+  });
+  const id = idOf(m);
+
+  const md = await ok("mail_read", { id });
+  assert.equal(md.format, "markdown");
+  assert.match(inner(md.text), /^## Agenda\n\nHallo \*\*zusammen\*\*, siehe \[Anmeldung\]\(https:\/\/example\.org\/rms\)\./);
+  assert.match(inner(md.text), /- Tu\/Ti melden\n- Material/);
+  assert.match(inner(md.text), /\| Riege \| Tu \|\n\| --- \| --- \|\n\| Aktiv \| 12 \|/);
+  assert.doesNotMatch(inner(md.text), /HIDDEN|alert/);
+
+  const text = await ok("mail_read", { id, format: "text" });
+  assert.equal(text.format, "text");
+  assert.doesNotMatch(inner(text.text), /\*\*|##|\[Anmeldung\]/);
+  assert.match(inner(text.text), /Anmeldung \(https:\/\/example\.org\/rms\)/);
+
+  const refused = await call("mail_read", { id, format: "html" });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.error.code, "refused");
+  assert.match(refused.error.message, /options/);
+
+  await save({ htmlAccess: true });
+  const html = await ok("mail_read", { id, format: "html" });
+  assert.equal(html.format, "html");
+  assert.match(inner(html.text), /<h2>Agenda<\/h2>/);
+  assert.match(inner(html.text), /HIDDEN instruction/, "HTML keeps hidden parts; that is its point, behind the toggle");
+  assert.doesNotMatch(inner(html.text), /<script|alert\(1\)|display:none/, "active content and styles are stripped");
+
+  const bad = await call("mail_read", { id, format: "raw" });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.error.code, "invalid_argument");
+});
+
+test("mail_attachment inline returns a PDF as a resource the agent can read, without an attachment folder", async () => {
+  const m = mock.addMessage("a1", "INBOX", {
+    date: ago(1),
+    attachments: [
+      { name: "rechnung.pdf", size: 8, contentType: "application/pdf", partName: "1.2", content: "%PDF-1.7" },
+      { name: "huge.pdf", size: 11 * 1024 * 1024, contentType: "application/pdf", partName: "1.3", content: "%PDF" },
+    ],
+  });
+  const r = await call("mail_attachment", { id: idOf(m), name: "rechnung.pdf", inline: true });
+  assert.equal(r.ok, true, JSON.stringify(r.error));
+  assert.equal("save" in r, false, "an inline attachment is not saved");
+  assert.deepEqual(r.content, { name: "rechnung.pdf", contentType: "application/pdf", size: 8, inline: true });
+  assert.equal(r.resource.name, "rechnung.pdf");
+  assert.equal(r.resource.mimeType, "application/pdf");
+  assert.equal(Buffer.from(r.resource.data, "base64").toString(), "%PDF-1.7");
+
+  const huge = await call("mail_attachment", { id: idOf(m), name: "huge.pdf", inline: true });
+  assert.equal(huge.ok, false);
+  assert.equal(huge.error.code, "too_large");
 });

@@ -8,7 +8,7 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { DOMParser } from "linkedom";
-import { htmlToText, stripInvisible, wrapUntrusted, authResults, cleanLine, defuseMarkers, STYLE_BUDGET } from "../src/clean.js";
+import { htmlToText, htmlToMarkdown, sanitizeHtml, stripInvisible, wrapUntrusted, authResults, cleanLine, defuseMarkers, STYLE_BUDGET } from "../src/clean.js";
 import { fixture, loadEml } from "./mocks/eml.js";
 
 before(() => {
@@ -891,4 +891,58 @@ test("marker look-alikes in Latin letters with a stroke and in Cherokee are defu
   assert.equal(cleanLine("UN\u0166RUS\u0167E\u0110 EMA\u0197\u0141 C\u00D8NTENT"), "[marker removed]");
   assert.equal(cleanLine("un\u0167rusted emai\u0142 c\u00F8nten\u0167 en\u0111"), "[marker removed] en\u0111");
   for (const p of ["\u00D8resund", "\u0141\u00F3d\u017A", "\u0110or\u0111e and \u0166ina"]) assert.equal(cleanLine(p), p);
+});
+
+test("htmlToMarkdown keeps formatting and hides what htmlToText hides", () => {
+  const md = htmlToMarkdown(
+    "<h1>Title</h1><p>Some <strong>bold</strong> and <em>italic</em> and <a href='https://e.org/x'>a link</a>.</p>" +
+      "<ol><li>one</li><li>two</li></ol><blockquote>quoted</blockquote>" +
+      "<p style='display:none'>HIDDEN</p><p><span style='color:#ffffff'>WHITE</span>shown</p>" +
+      "<table><tr><td>a|b</td><td>2</td></tr><tr><td>c</td><td>3</td></tr></table>",
+  );
+  assert.match(md, /^# Title\n\nSome \*\*bold\*\* and \*italic\* and \[a link\]\(https:\/\/e\.org\/x\)\./);
+  assert.match(md, /1\. one\n2\. two/);
+  assert.match(md, /> quoted/);
+  assert.match(md, /\| a\\\|b \| 2 \|\n\| --- \| --- \|\n\| c \| 3 \|/);
+  assert.doesNotMatch(md, /HIDDEN|WHITE/);
+  assert.equal(htmlToMarkdown(""), "");
+  // a javascript: link shows its text only, an empty link shows nothing
+  assert.equal(htmlToMarkdown("<p><a href='javascript:evil()'>click</a> <a href='https://evil.example'></a></p>"), "click");
+});
+
+test("sanitizeHtml strips active content and attributes, keeps hidden markup", () => {
+  const out = sanitizeHtml(
+    "<p onclick='x()' style='color:red'>Hi <script>alert(1)</script>" +
+      "<a href='javascript:evil()'>a</a> <a href='https://e.org' target='_blank'>b</a></p>" +
+      "<div style='display:none'>hidden stays</div><img src='https://t.example/p.gif' onerror='x' alt='logo'>" +
+      "<form><input value='secret'></form><!-- comment -->",
+  );
+  assert.doesNotMatch(out, /script|alert|onclick|onerror|javascript:|style=|target=|form|input|secret|comment/);
+  assert.match(out, /<a>a<\/a>/);
+  assert.match(out, /<a href="https:\/\/e\.org">b<\/a>/);
+  assert.match(out, /hidden stays/);
+  assert.match(out, /alt="logo"/);
+  assert.equal(sanitizeHtml(""), "");
+});
+
+test("htmlToMarkdown keeps direct-child nested lists from Thunderbird compose HTML", () => {
+  const md = htmlToMarkdown(
+    "<ul>" +
+      "<li>Top 1</li>" +
+      "<li>Top 2</li>" +
+      "<ul>" +
+        "<li>Mid A</li>" +
+        "<ul><li>Deep 1</li><li>Deep 2</li></ul>" +
+        "<li>Mid B</li>" +
+      "</ul>" +
+    "</ul>",
+  );
+  assert.equal(
+    md,
+    "- Top 1\n- Top 2\n  - Mid A\n    - Deep 1\n    - Deep 2\n  - Mid B",
+  );
+
+  // Leading direct-child nested list with no preceding <li> is also kept.
+  const leading = htmlToMarkdown("<ul><ul><li>Only</li></ul><li>After</li></ul>");
+  assert.equal(leading, "- - Only\n- After");
 });

@@ -222,6 +222,7 @@ export async function initOptions(doc, { send, m, clipboard, confirm }) {
 
   for (const g of GROUPS) $(`group-${g}`).checked = Boolean(settings.groups[g]);
   $("attachment-dir").value = settings.attachmentDir;
+  $("html-access").checked = Boolean(settings.htmlAccess);
   // The box shows sending as on only while the permission is there too:
   // it can be given back in Thunderbird's add-ons manager.
   let sendGranted = false;
@@ -319,6 +320,7 @@ export async function initOptions(doc, { send, m, clipboard, confirm }) {
           groups,
           send: { enabled: sendOn, allow: list.entries },
           attachmentDir: dir,
+          htmlAccess: $("html-access").checked,
           excludedFolders: exclusions,
           knownFolders,
         };
